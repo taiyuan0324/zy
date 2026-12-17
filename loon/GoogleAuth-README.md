@@ -68,7 +68,8 @@ Loon 3.0.3+ 的匹配与来源顺序：
 
 ## 影响范围
 
-- 生效：认证、令牌、设备注册、Play 服务后台 API、FCM 推送共 22 个域名（见 `GoogleAuth.list` 第 1、2 节）。其中 `www.googleapis.com` 覆盖 OAuth2 token 端点与 Android Anti-Abuse 设备认证，是流量最大的单条；不匹配的域名不受影响。
+- 生效：认证、令牌、设备注册、Play 服务后台 API、FCM 推送、iOS Account Manager、Google Prompt/通知、账号切换栏、位置上报与 Firebase 遥测共 33 个域名（见 `GoogleAuth.list` 第 1、2 节）。其中 `www.googleapis.com` 覆盖 OAuth2 token 端点与 Android Anti-Abuse 设备认证，是流量最大的单条；不匹配的域名不受影响。
+- 位置类 3 个域名（`locationhistory-pa` / `semanticlocation-pa` / `userlocation`）与 `firebaselogging-pa` 属于后台 IP 上报，直接关系到账号区域判定（送中）；`apis.google.com` 覆盖第三方站点的 Google 登录组件，命中后这些站点的 Google 登录按钮也走代理。
 - 未纳入（保持原策略）：`www.google.com`、`youtube.com`、`play.google.com`、`dl.google.com`、`gvt1.com`、`googleusercontent.com`、`google-analytics.com`、`googletagmanager.com`、`connectivitycheck.gstatic.com` 等。
 - 规则全部为 `DOMAIN` 精确匹配，无 `DOMAIN-KEYWORD`，不存在误伤同后缀第三方域名的可能。
 - 命中 `PROXY` 的域名由域名规则先行判定，本地 DNS 污染或国内解析结果无法绕过该规则；UDP（mtalk 5228、QUIC 443）走同一域名规则，代理不支持 UDP 时由 Loon 处理回落。

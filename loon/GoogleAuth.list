@@ -22,6 +22,15 @@ DOMAIN,identitytoolkit.googleapis.com
 # Google APIs 公共入口：OAuth2 token 端点、Android Anti-Abuse（DroidGuard）
 # 设备认证端点、Play 服务大部分后台 API 都在此域名下
 DOMAIN,www.googleapis.com
+# iOS Account Manager 核心接口（iOS 账号会话）
+DOMAIN,oauthaccountmanager.googleapis.com
+# Google 账号设置、通知与两步验证弹窗（Google Prompt）
+DOMAIN,accountsettings-pa.googleapis.com
+DOMAIN,notifications-pa.googleapis.com
+DOMAIN,signaler-pa.googleapis.com
+# Google 登录组件与账号切换栏
+DOMAIN,apis.google.com
+DOMAIN,ogs.google.com
 
 # =====================================================================
 # 2. 设备注册 / Play 服务后台 / 推送长连接（核心，必须命中）
@@ -45,6 +54,12 @@ DOMAIN,alt5-mtalk.google.com
 DOMAIN,alt6-mtalk.google.com
 DOMAIN,alt7-mtalk.google.com
 DOMAIN,alt8-mtalk.google.com
+# 位置历史 / 定位上报接口（防送中核心）
+DOMAIN,locationhistory-pa.googleapis.com
+DOMAIN,semanticlocation-pa.googleapis.com
+DOMAIN,userlocation.googleapis.com
+# iOS 端 Firebase 遥测（与 play.googleapis.com 类似，会顺带上报 IP）
+DOMAIN,firebaselogging-pa.googleapis.com
 
 # =====================================================================
 # 3. 可选扩展（默认关闭，按需去掉行首 "# " 启用）
