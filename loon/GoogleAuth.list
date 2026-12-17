@@ -1,50 +1,75 @@
-# Google 认证 / 后台服务固定出口规则（Loon 订阅规则）
+# =====================================================================
+# Google 账号认证 / 安全风控 / 后台服务固定出口规则（Loon 远程规则）
+# =====================================================================
+# 目的：
+#   将 Google 账号登录、2FA / 通行密钥（Passkey）、iOS Account Manager、
+#   位置/遥测上报、设备认证与推送长连接锁定在同一个固定干净节点，
+#   防止切节点或后台漏流导致账号触发风控（停用 2FA/Passkey）或 IP 送中。
 #
-# 目的：让 Google 账号认证、令牌签发、Play 服务后台与推送长连接始终走代理出口，
-#       避免这些后台请求经国内网络访问认证服务器，把国内 IP 写入账号会话。
+# 用法（Loon [Remote Rule]）：
+#   1. 本规则必须排在通用 Google / Proxy 规则的【上方】；
+#   2. policy= 必须绑定【固定单个干净节点】，禁止绑定自动测速(url-test)或负载均衡组。
 #
-# 格式：Loon 订阅规则（.list）。每行只写匹配条件与参数，策略由
-#       [Remote Rule] 条目的 policy= 统一指定（见同目录 GoogleAuth-README.md）。
-# 顺序：Loon 订阅规则按行顺序先命中先生效，本文件内的顺序即优先级。
-# 注意：本规则只匹配下列域名，未列出的 Google 流量（搜索、YouTube、Play 下载、
-#       静态 CDN、统计等）保持原有策略，不受影响。
+# 流量说明：
+#   YouTube 视频流（googlevideo.com）、图片/媒体（googleusercontent.com / ytimg.com）、
+#   应用安装包（gvt1.com / dl.google.com）均不在此规则内，不影响大流量节点分流。
 
 # =====================================================================
-# 1. 账号认证 / 令牌签发（核心，必须命中）
+# 1. 核心账号认证 / 登录 / 2FA / 通行密钥 / 地区策略
 # =====================================================================
-# 登录、Cookie/会话续期、OAuth2 / OIDC 换取令牌、设备内建账号校验
+# 登录、会话续期、账号管理、安全中心
 DOMAIN,accounts.google.com
 DOMAIN,accounts.youtube.com
 DOMAIN,myaccount.google.com
-DOMAIN,oauth2.googleapis.com
-DOMAIN,securetoken.googleapis.com
-DOMAIN,identitytoolkit.googleapis.com
-# Google APIs 公共入口：OAuth2 token 端点、Android Anti-Abuse（DroidGuard）
-# 设备认证端点、Play 服务大部分后台 API 都在此域名下
-DOMAIN,www.googleapis.com
-# iOS Account Manager 核心接口（iOS 账号会话）
-DOMAIN,oauthaccountmanager.googleapis.com
-# Google 账号设置、通知与两步验证弹窗（Google Prompt）
-DOMAIN,accountsettings-pa.googleapis.com
-DOMAIN,notifications-pa.googleapis.com
-DOMAIN,signaler-pa.googleapis.com
-# Google 登录组件与账号切换栏
+DOMAIN,gds.google.com
+DOMAIN,passwords.google.com
+DOMAIN,notifications.google.com
+DOMAIN,myactivity.google.com
+# 登录组件、One Tap 快捷登录、账号切换栏
 DOMAIN,apis.google.com
 DOMAIN,ogs.google.com
+# 登录页人机风控脚本（BotGuard / reCAPTCHA，须与登录同出口）
+DOMAIN,accounts.gstatic.com
+DOMAIN,recaptcha.google.com
+# 地区归属判定、隐私同意 Cookie、付款与家庭组（强关联账号区域）
+DOMAIN,policies.google.com
+DOMAIN,consent.google.com
+DOMAIN,consent.youtube.com
+DOMAIN,payments.google.com
+DOMAIN,pay.google.com
+DOMAIN,families.google.com
 
 # =====================================================================
-# 2. 设备注册 / Play 服务后台 / 推送长连接（核心，必须命中）
+# 2. 全量 Google APIs（核心兜底，流量极小）
 # =====================================================================
-# Checkin、GCM/FCM 注册、设备级 auth token 签发
+# 一次性覆盖所有 Google 后台 API，避免官方新增子域漏网，包括但不限于：
+# - iOS Account Manager：oauthaccountmanager.googleapis.com
+# - OAuth2 / 令牌签发：oauth2 / securetoken / identitytoolkit / www.googleapis.com
+# - 账号设置 / 2FA 弹窗：accountsettings-pa / notifications-pa / signaler-pa.googleapis.com
+# - 定位与时间轴上报：locationhistory-pa / semanticlocation-pa / userlocation.googleapis.com
+# - 设备校验 / Firebase / Play 后台：firebaseinstallations / firebaselogging-pa /
+#   fcm / gcm / play / android / playintegrity / clientservices.googleapis.com
+DOMAIN-SUFFIX,googleapis.com
+
+# =====================================================================
+# 3. iOS / Chrome / Android 客户端同步与后台日志（防隐形漏 IP）
+# =====================================================================
+# Clearcut 统一遥测上报入口（iOS 端 Google 系 App 后台会高频向 play.google.com/log 上报；
+# 实际 APK 下载走 gvt1.com，不走此域名）
+DOMAIN,play.google.com
+# 客户端配置、同步与内部 *-pa 接口（如 waa-pa / people-pa / myaccount-pa.clients6.google.com）
+DOMAIN,clients1.google.com
+DOMAIN,clients2.google.com
+DOMAIN,clients3.google.com
+DOMAIN,clients4.google.com
+DOMAIN,clients5.google.com
+DOMAIN-SUFFIX,clients6.google.com
+# Android 设备签入与认证
 DOMAIN,android.clients.google.com
-DOMAIN,android.googleapis.com
-DOMAIN,play.googleapis.com
-# FCM 注册与发送
-DOMAIN,gcm.googleapis.com
-DOMAIN,fcm.googleapis.com
-# Firebase Installations：设备实例 ID / attestation，与设备 IP 强绑定
-DOMAIN,firebaseinstallations.googleapis.com
-# mtalk：GCM/FCM 推送长连接（TCP 5228-5230 / UDP 5228），会话与 IP 绑定最明显
+
+# =====================================================================
+# 4. 推送长连接（GCM / FCM mtalk，会话与 IP 强绑定）
+# =====================================================================
 DOMAIN,mtalk.google.com
 DOMAIN,alt1-mtalk.google.com
 DOMAIN,alt2-mtalk.google.com
@@ -54,33 +79,16 @@ DOMAIN,alt5-mtalk.google.com
 DOMAIN,alt6-mtalk.google.com
 DOMAIN,alt7-mtalk.google.com
 DOMAIN,alt8-mtalk.google.com
-# 位置历史 / 定位上报接口（防送中核心）
-DOMAIN,locationhistory-pa.googleapis.com
-DOMAIN,semanticlocation-pa.googleapis.com
-DOMAIN,userlocation.googleapis.com
-# iOS 端 Firebase 遥测（与 play.googleapis.com 类似，会顺带上报 IP）
-DOMAIN,firebaselogging-pa.googleapis.com
 
 # =====================================================================
-# 3. 可选扩展（默认关闭，按需去掉行首 "# " 启用）
+# 5. 可选严格扩展（默认关闭，按需去掉行首 "# " 启用）
 # =====================================================================
-# Play Integrity 设备完整性校验
-# DOMAIN,playintegrity.googleapis.com
-# Google 消息（RCS/短信）后台服务
-# DOMAIN,instantmessaging.googleapis.com
-# Play 商店前台（账号会话也会出现 IP，但流量大，按需启用）
-# DOMAIN,play.google.com
-# 登录页静态资源（静态文件本身不带会话，仅为与登录页同出口时启用）
+# 如希望 Google 搜索页及静态登录资源也完全锁定在同一出口，可启用以下三条：
+# DOMAIN,www.google.com
 # DOMAIN,ssl.gstatic.com
 # DOMAIN,www.gstatic.com
-# 宽泛兜底：所有 *.googleapis.com 全部走代理（影响面大，仅在新增子域遗漏时启用）
-# DOMAIN-SUFFIX,googleapis.com
 
-# =====================================================================
-# 4. 可选 IP 兜底（默认关闭；仅在抓到 Google 服务使用硬编码 IP 直连时启用）
-# =====================================================================
-# 启用后这些网段内所有 Google 流量（含 YouTube / Play 下载 CDN）都会走代理，
-# 与"尽量减小影响"冲突，非必要不启用。
+# 极端兜底：仅在抓包发现硬编码 IP 直连时启用（注意：会连带影响 YouTube 等大流量 CDN）
 # IP-CIDR,74.125.0.0/16,no-resolve
 # IP-CIDR,108.177.0.0/17,no-resolve
 # IP-CIDR,142.250.0.0/15,no-resolve
