@@ -1,0 +1,78 @@
+# Google 认证 / 后台服务固定出口规则（Loon 订阅规则）
+#
+# 目的：让 Google 账号认证、令牌签发、Play 服务后台与推送长连接始终走代理出口，
+#       避免这些后台请求经国内网络访问认证服务器，把国内 IP 写入账号会话。
+#
+# 格式：Loon 订阅规则（.list）。每行只写匹配条件与参数，策略由
+#       [Remote Rule] 条目的 policy= 统一指定（见同目录 GoogleAuth-README.md）。
+# 顺序：Loon 订阅规则按行顺序先命中先生效，本文件内的顺序即优先级。
+# 注意：本规则只匹配下列域名，未列出的 Google 流量（搜索、YouTube、Play 下载、
+#       静态 CDN、统计等）保持原有策略，不受影响。
+
+# =====================================================================
+# 1. 账号认证 / 令牌签发（核心，必须命中）
+# =====================================================================
+# 登录、Cookie/会话续期、OAuth2 / OIDC 换取令牌、设备内建账号校验
+DOMAIN,accounts.google.com
+DOMAIN,accounts.youtube.com
+DOMAIN,myaccount.google.com
+DOMAIN,oauth2.googleapis.com
+DOMAIN,securetoken.googleapis.com
+DOMAIN,identitytoolkit.googleapis.com
+# Google APIs 公共入口：OAuth2 token 端点、Android Anti-Abuse（DroidGuard）
+# 设备认证端点、Play 服务大部分后台 API 都在此域名下
+DOMAIN,www.googleapis.com
+
+# =====================================================================
+# 2. 设备注册 / Play 服务后台 / 推送长连接（核心，必须命中）
+# =====================================================================
+# Checkin、GCM/FCM 注册、设备级 auth token 签发
+DOMAIN,android.clients.google.com
+DOMAIN,android.googleapis.com
+DOMAIN,play.googleapis.com
+# FCM 注册与发送
+DOMAIN,gcm.googleapis.com
+DOMAIN,fcm.googleapis.com
+# Firebase Installations：设备实例 ID / attestation，与设备 IP 强绑定
+DOMAIN,firebaseinstallations.googleapis.com
+# mtalk：GCM/FCM 推送长连接（TCP 5228-5230 / UDP 5228），会话与 IP 绑定最明显
+DOMAIN,mtalk.google.com
+DOMAIN,alt1-mtalk.google.com
+DOMAIN,alt2-mtalk.google.com
+DOMAIN,alt3-mtalk.google.com
+DOMAIN,alt4-mtalk.google.com
+DOMAIN,alt5-mtalk.google.com
+DOMAIN,alt6-mtalk.google.com
+DOMAIN,alt7-mtalk.google.com
+DOMAIN,alt8-mtalk.google.com
+
+# =====================================================================
+# 3. 可选扩展（默认关闭，按需去掉行首 "# " 启用）
+# =====================================================================
+# Play Integrity 设备完整性校验
+# DOMAIN,playintegrity.googleapis.com
+# Google 消息（RCS/短信）后台服务
+# DOMAIN,instantmessaging.googleapis.com
+# Play 商店前台（账号会话也会出现 IP，但流量大，按需启用）
+# DOMAIN,play.google.com
+# 登录页静态资源（静态文件本身不带会话，仅为与登录页同出口时启用）
+# DOMAIN,ssl.gstatic.com
+# DOMAIN,www.gstatic.com
+# 宽泛兜底：所有 *.googleapis.com 全部走代理（影响面大，仅在新增子域遗漏时启用）
+# DOMAIN-SUFFIX,googleapis.com
+
+# =====================================================================
+# 4. 可选 IP 兜底（默认关闭；仅在抓到 Google 服务使用硬编码 IP 直连时启用）
+# =====================================================================
+# 启用后这些网段内所有 Google 流量（含 YouTube / Play 下载 CDN）都会走代理，
+# 与"尽量减小影响"冲突，非必要不启用。
+# IP-CIDR,74.125.0.0/16,no-resolve
+# IP-CIDR,108.177.0.0/17,no-resolve
+# IP-CIDR,142.250.0.0/15,no-resolve
+# IP-CIDR,142.251.0.0/16,no-resolve
+# IP-CIDR,172.217.0.0/16,no-resolve
+# IP-CIDR,172.253.0.0/16,no-resolve
+# IP-CIDR,173.194.0.0/16,no-resolve
+# IP-CIDR,209.85.128.0/17,no-resolve
+# IP-CIDR,216.58.192.0/19,no-resolve
+# IP-CIDR,216.239.32.0/19,no-resolve
