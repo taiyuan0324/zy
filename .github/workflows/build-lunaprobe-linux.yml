@@ -48,6 +48,7 @@ jobs:
                 -Wl,-platform_version,ios,15.0,18.0 \
                 -Wl,-undefined,dynamic_lookup \
                 -Wl,-segalign,4000 \
+                -Wl,-adhoc_codesign \
                 -o LunaProbe-arm64.dylib \
                 LunaProbe_stub.m
           file LunaProbe-arm64.dylib
