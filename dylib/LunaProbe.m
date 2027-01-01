@@ -1,12 +1,11 @@
-// LunaProbe.m — arm64e safe runtime probe for 汽水音乐 / libluna.dylib
-// Inject into the decrypted + resigned IPA. Logs to Documents/LunaProbe.log,
-// NSLog, and a rolling UIPasteboard summary.
+// LunaProbe v2 — arm64/arm64e safe runtime probe for 汽水音乐 / libluna.dylib
 //
-// Why ObjC runtime enumeration instead of fishhook:
-// libluna.dylib imports class_addMethod / NSClassFromString / NSSelectorFromString
-// through __DATA_CONST,__auth_got (arm64e pointer-authenticated GOT). Rebinding
-// __la_symbol_ptr cannot intercept those calls. Enumerating class method lists
-// plus dladdr() on each IMP observes the exact same result with zero PAC risk.
+// v1 froze the first screen because it scanned every class and installed a
+// UIView didMoveToWindow hook inside a dyld constructor (main-thread block).
+// v2 does ZERO work in constructor: it only schedules a 3-second background
+// dispatch, uses pure-C logging, and hooks only low-frequency methods.
+//
+// Logs to Documents/LunaProbe.log + rolling UIPasteboard summary.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -17,121 +16,118 @@
 #import <stdarg.h>
 #import <stdint.h>
 #import <stdio.h>
+#import <stdlib.h>
 #import <string.h>
 #import <dispatch/dispatch.h>
 
-static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
-static NSString *gLogPath = nil;
-static NSMutableSet<NSString *> *gBaseline = nil;   // "Class -> sel" seen at +load
-static NSMutableSet<NSString *> *gReported = nil;   // already logged
-static NSMutableSet<NSString *> *gLunaSeen = nil;   // already logged libluna IMPs
-static NSMutableString *gClipboard = nil;
-static NSUInteger gLogLines = 0;
-static NSUInteger gClipLines = 0;
-static NSUInteger gScanCount = 0;
-static NSUInteger gNewCount = 0;
-static BOOL gStarted = NO;
+#define LP_START_DELAY   3.0
+#define LP_SCAN_INTERVAL 5.0
+#define LP_SCAN_MAX      12
 
-static BOOL isInterestingName(const char *s) {
-    if (!s) return NO;
-    NSString *n = [NSString stringWithUTF8String:s];
-    if (!n) return NO;
-    return [n rangeOfString:@"ad" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"reward" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"incentive" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"inspire" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"splash" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"promo" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"video" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"duration" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"cloud" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"config" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"libs" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"luna" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"权益" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"广告" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"跳过" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"领取" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [n rangeOfString:@"观看" options:NSCaseInsensitiveSearch].location != NSNotFound;
+static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+static char gLogPath[1024] = {0};
+static NSMutableSet<NSString *> *gSeen = nil;
+static NSMutableString *gClip = nil;
+static int gClipLines = 0;
+static int gScanCount = 0;
+static int gTotalHits = 0;
+static BOOL gClipEnabled = NO;
+
+static const char *kKeywords[] = {
+    "bda", "ad", "reward", "incentive", "inspire", "splash", "video",
+    "promo", "duration", "cloud", "config", "luna", "ttad",
+    "权益", "广告", "跳过", "领取", "观看", "开通", "免广告", NULL
+};
+
+static int lp_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? (c + 32) : c;
 }
 
-static NSString *imageOfIMP(IMP imp) {
-    if (!imp) return @"(null)";
+static BOOL lp_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return NO;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t k = 0;
+        while (k < nl && p[k] && lp_lower((unsigned char)p[k]) == lp_lower((unsigned char)needle[k])) k++;
+        if (k == nl) return YES;
+    }
+    return NO;
+}
+
+static BOOL lp_name_hit(const char *s) {
+    if (!s) return NO;
+    for (int i = 0; kKeywords[i] != NULL; i++) {
+        if (lp_contains_ci(s, kKeywords[i])) return YES;
+    }
+    return NO;
+}
+
+static const char *lp_image_of_imp(IMP imp) {
+    if (!imp) return "(null)";
     Dl_info info;
     memset(&info, 0, sizeof(info));
     if (dladdr((const void *)imp, &info) && info.dli_fname) {
-        return [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent];
+        const char *slash = strrchr(info.dli_fname, '/');
+        return slash ? slash + 1 : info.dli_fname;
     }
-    return @"(unknown)";
+    return "(unknown)";
 }
 
-static BOOL isPluginIMP(IMP imp) {
-    NSString *img = imageOfIMP(imp);
-    return [img rangeOfString:@"luna" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [img rangeOfString:@"plugin" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [img rangeOfString:@"hook" options:NSCaseInsensitiveSearch].location != NSNotFound;
+static BOOL lp_is_plugin_imp(IMP imp) {
+    if (!imp) return NO;
+    const char *img = lp_image_of_imp(imp);
+    if (lp_contains_ci(img, "lunaprobe")) return NO;  // exclude our own hooks
+    return lp_contains_ci(img, "luna") || lp_contains_ci(img, "plugin");
 }
 
-static void flushClipboardLocked(void) {
-    if (!gClipboard || gClipboard.length == 0) return;
-    NSString *text = [gClipboard copy];
-    if (text.length > 3800) {
-        text = [text substringFromIndex:text.length - 3800];
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            [UIPasteboard generalPasteboard].string = text;
-        } @catch (NSException *e) {
-            // ignore pasteboard failure
-        }
-    });
-}
-
-// Caller holds gLock. Returns YES only on the first insertion.
+// Caller holds gLock.
 static BOOL lp_add_once(NSMutableSet *set, NSString *key) {
+    if (!set || !key) return NO;
     if ([set containsObject:key]) return NO;
     [set addObject:key];
     return YES;
 }
 
-static void lp_log(NSString *tag, NSString *fmt, ...) {
+static void lp_flush_clip_locked(void) {
+    if (!gClipEnabled || !gClip || gClip.length == 0) return;
+    NSString *text = [gClip copy];
+    if (text.length > 3600) text = [text substringFromIndex:text.length - 3600];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { [UIPasteboard generalPasteboard].string = text; } @catch (NSException *e) {}
+    });
+}
+
+static void lp_write(const char *tag, const char *fmt, ...) {
+    char buf[1024];
     va_list ap;
     va_start(ap, fmt);
-    NSString *body = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    NSString *line = [NSString stringWithFormat:@"[LP][%@] %@", tag, body];
-    BOOL toClip = [tag isEqualToString:@"NEW"] ||
-                  [tag isEqualToString:@"LUNA"] ||
-                  [tag isEqualToString:@"P"] ||
-                  [tag isEqualToString:@"T"] ||
-                  [tag isEqualToString:@"CLOUD"] ||
-                  [tag isEqualToString:@"DONE"];
+    BOOL toClip = strcmp(tag, "LUNA") == 0 || strcmp(tag, "NEW") == 0 ||
+                  strcmp(tag, "P") == 0 || strcmp(tag, "T") == 0 ||
+                  strcmp(tag, "DONE") == 0;
 
     pthread_mutex_lock(&gLock);
-    gLogLines++;
-    if (gLogPath) {
-        FILE *f = fopen([gLogPath UTF8String], "a");
+    if (gLogPath[0]) {
+        FILE *f = fopen(gLogPath, "a");
         if (f) {
-            fprintf(f, "%s\n", [line UTF8String]);
+            fprintf(f, "[LP][%s] %s\n", tag, buf);
             fclose(f);
         }
     }
-    if (toClip && gClipboard) {
-        [gClipboard appendFormat:@"%@\n", line];
-        if (gClipboard.length > 8000) {
-            [gClipboard deleteCharactersInRange:NSMakeRange(0, gClipboard.length - 6000)];
+    if (toClip && gClip) {
+        [gClip appendFormat:@"[LP][%s] %s\n", tag, buf];
+        if (gClip.length > 8000) {
+            [gClip deleteCharactersInRange:NSMakeRange(0, gClip.length - 6000)];
         }
         gClipLines++;
-        if (gClipLines % 10 == 0) flushClipboardLocked();
+        if (gClipLines % 10 == 0) lp_flush_clip_locked();
     }
     pthread_mutex_unlock(&gLock);
-
-    NSLog(@"%@", line);
 }
 
-static void inspectClass(Class cls, BOOL isMeta, BOOL baselineMode) {
-    if (!cls) return;
+static void lp_inspect(Class cls, BOOL isMeta) {
     const char *cname = class_getName(cls);
     if (!cname) return;
 
@@ -140,67 +136,31 @@ static void inspectClass(Class cls, BOOL isMeta, BOOL baselineMode) {
     if (!methods) return;
 
     for (unsigned int i = 0; i < count; i++) {
-        Method m = methods[i];
-        SEL sel = method_getName(m);
+        SEL sel = method_getName(methods[i]);
         const char *sname = sel ? sel_getName(sel) : NULL;
         if (!sname) continue;
-        IMP imp = method_getImplementation(m);
+        IMP imp = method_getImplementation(methods[i]);
+        BOOL plugin = lp_is_plugin_imp(imp);
+        BOOL hit = lp_name_hit(cname) || lp_name_hit(sname);
+        if (!plugin && !hit) continue;
 
-        NSString *key = [NSString stringWithFormat:@"%s %s%@", cname, sname, isMeta ? @" +" : @" -"];
-        BOOL hitName = isInterestingName(cname) || isInterestingName(sname);
-        BOOL hitIMP = isPluginIMP(imp);
+        char dkey[768];
+        snprintf(dkey, sizeof(dkey), "%s %s%s", cname, isMeta ? "+" : "-", sname);
 
         pthread_mutex_lock(&gLock);
-        BOOL isNew = gBaseline && ![gBaseline containsObject:key] && ![gReported containsObject:key];
-        BOOL atBaseline = !gBaseline;
+        BOOL first = lp_add_once(gSeen, [NSString stringWithUTF8String:dkey]);
         pthread_mutex_unlock(&gLock);
+        if (!first) continue;
 
-        if (baselineMode) {
-            pthread_mutex_lock(&gLock);
-            [gBaseline addObject:key];
-            pthread_mutex_unlock(&gLock);
-            if (hitName || hitIMP) {
-                lp_log(@"BASE", @"%@%s -> %s | %@ %p",
-                       isMeta ? @"+" : @"-", cname, sname, imageOfIMP(imp), (void *)imp);
-            }
-            continue;
-        }
-
-        if (hitIMP) {
-            NSString *lkey = [NSString stringWithFormat:@"%@|%p", key, (void *)imp];
-            pthread_mutex_lock(&gLock);
-            BOOL first = lp_add_once(gLunaSeen, lkey);
-            pthread_mutex_unlock(&gLock);
-            if (first) {
-                gNewCount++;
-                lp_log(@"LUNA", @"%@%s -> %s | %@ %p",
-                       isMeta ? @"+" : @"-", cname, sname, imageOfIMP(imp), (void *)imp);
-                continue;
-            }
-        }
-
-        if (isNew) {
-            pthread_mutex_lock(&gLock);
-            [gReported addObject:key];
-            pthread_mutex_unlock(&gLock);
-            gNewCount++;
-            lp_log(@"NEW", @"%@%s -> %s | %@ %p",
-                   isMeta ? @"+" : @"-", cname, sname, imageOfIMP(imp), (void *)imp);
-        } else if (hitName) {
-            NSString *onceKey = [@"HIT:" stringByAppendingString:key];
-            pthread_mutex_lock(&gLock);
-            BOOL first = lp_add_once(gReported, onceKey);
-            pthread_mutex_unlock(&gLock);
-            if (first) {
-                lp_log(@"HIT", @"%@%s -> %s | %@ %p",
-                       isMeta ? @"+" : @"-", cname, sname, imageOfIMP(imp), (void *)imp);
-            }
-        }
+        gTotalHits++;
+        lp_write(plugin ? "LUNA" : "HIT",
+                 "%s%c%s -> %s | %s %p",
+                 isMeta ? "+" : "-", ' ', cname, sname, lp_image_of_imp(imp), (void *)imp);
     }
     free(methods);
 }
 
-static void scanAllClasses(BOOL baselineMode) {
+static void lp_scan(void) {
     int n = objc_getClassList(NULL, 0);
     if (n <= 0) return;
     Class *buf = (Class *)malloc(sizeof(Class) * (size_t)n);
@@ -209,158 +169,108 @@ static void scanAllClasses(BOOL baselineMode) {
 
     for (int i = 0; i < n; i++) {
         Class cls = buf[i];
-        inspectClass(cls, NO, baselineMode);
+        lp_inspect(cls, NO);
         Class meta = object_getClass((id)cls);
-        inspectClass(meta, YES, baselineMode);
+        lp_inspect(meta, YES);
     }
     free(buf);
 
-    if (!baselineMode) {
-        gScanCount++;
-        lp_log(@"DONE", @"scan=%lu totalNew=%lu classes=%d",
-               (unsigned long)gScanCount, (unsigned long)gNewCount, n);
-        if (gScanCount % 4 == 0) {
-            pthread_mutex_lock(&gLock);
-            flushClipboardLocked();
-            pthread_mutex_unlock(&gLock);
-        }
-    }
-}
-
-#pragma mark - UI event probes
-
-static void (*origPresent)(id, SEL, UIViewController *, BOOL, void (^)(void));
-
-static void hook_present(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-    NSString *from = NSStringFromClass([self class]);
-    NSString *to = vc ? NSStringFromClass([vc class]) : @"(nil)";
-    lp_log(@"P", @"%@ -> %@", from, to);
-    if (origPresent) origPresent(self, _cmd, vc, animated, completion);
-}
-
-static void (*origDidMoveToWindow)(id, SEL);
-
-static void hook_didMoveToWindow(id self, SEL _cmd) {
-    NSString *cname = NSStringFromClass([self class]);
-    NSString *key = [@"V:" stringByAppendingString:cname];
+    gScanCount++;
+    lp_write("DONE", "scan=%d totalHits=%d classes=%d", gScanCount, gTotalHits, n);
     pthread_mutex_lock(&gLock);
-    BOOL first = lp_add_once(gReported, key);
-    NSUInteger seen = gLogLines;
+    if (gScanCount % 3 == 0) lp_flush_clip_locked();
     pthread_mutex_unlock(&gLock);
-    if (first && (isInterestingName([cname UTF8String]) || seen < 120)) {
-        lp_log(@"V", @"%@", cname);
-    }
-    if (origDidMoveToWindow) origDidMoveToWindow(self, _cmd);
 }
 
-static void (*origSetTitle)(id, SEL, NSString *, UIControlState);
+#pragma mark - Low-frequency UI hooks
 
-static void hook_setTitle(id self, SEL _cmd, NSString *title, UIControlState state) {
-    if (title.length > 0 && isInterestingName([title UTF8String])) {
-        NSString *key = [@"T:" stringByAppendingString:title];
-        pthread_mutex_lock(&gLock);
-        BOOL first = lp_add_once(gReported, key);
-        pthread_mutex_unlock(&gLock);
-        if (first) {
-            lp_log(@"T", @"%@ [%@]", title, NSStringFromClass([self class]));
-        }
-    }
-    if (origSetTitle) origSetTitle(self, _cmd, title, state);
+static void (*orig_present)(id, SEL, UIViewController *, BOOL, void (^)(void));
+
+static void lp_present(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
+    const char *from = class_getName(object_getClass(self));
+    const char *to = vc ? class_getName(object_getClass(vc)) : "(nil)";
+    lp_write("P", "%s -> %s", from ? from : "?", to ? to : "?");
+    if (orig_present) orig_present(self, _cmd, vc, animated, completion);
 }
 
-static void installUIHooks(void) {
-    Class vc = [UIViewController class];
-    Method mPresent = class_getInstanceMethod(vc, @selector(presentViewController:animated:completion:));
-    if (mPresent) {
-        origPresent = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(mPresent);
-        method_setImplementation(mPresent, (IMP)hook_present);
-    }
+static void (*orig_title)(id, SEL, NSString *, UIControlState);
 
-    Class view = [UIView class];
-    Method mMove = class_getInstanceMethod(view, @selector(didMoveToWindow));
-    if (mMove) {
-        origDidMoveToWindow = (void (*)(id, SEL))method_getImplementation(mMove);
-        method_setImplementation(mMove, (IMP)hook_didMoveToWindow);
-    }
-
-    Class btn = [UIButton class];
-    Method mTitle = class_getInstanceMethod(btn, @selector(setTitle:forState:));
-    if (mTitle) {
-        origSetTitle = (void (*)(id, SEL, NSString *, UIControlState))method_getImplementation(mTitle);
-        method_setImplementation(mTitle, (IMP)hook_setTitle);
-    }
-}
-
-#pragma mark - Entry
-
-static void probeStart(void) {
-    @autoreleasepool {
-        NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
-        gLogPath = [docs stringByAppendingPathComponent:@"LunaProbe.log"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:docs
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:nil];
-        [@"[LP][INIT] LunaProbe arm64e runtime probe started\n" writeToFile:gLogPath
-                                                                 atomically:NO
-                                                                   encoding:NSUTF8StringEncoding
-                                                                      error:nil];
-
-        lp_log(@"INIT", @"bundle=%@ version=%@",
-               [[NSBundle mainBundle] bundleIdentifier],
-               [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?");
-
-        uint32_t images = _dyld_image_count();
-        for (uint32_t i = 0; i < images; i++) {
-            const char *nm = _dyld_get_image_name(i);
-            if (!nm) continue;
-            BOOL isSystem = strncmp(nm, "/System/", 8) == 0 ||
-                            strncmp(nm, "/usr/lib/", 9) == 0 ||
-                            strncmp(nm, "/Developer/", 11) == 0;
-            if (!isSystem) {
-                lp_log(@"IMAGE", @"%d %s", i, nm);
+static void lp_setTitle(id self, SEL _cmd, NSString *title, UIControlState state) {
+    if (title) {
+        const char *s = [title UTF8String];
+        if (s && lp_name_hit(s)) {
+            char dkey[768];
+            snprintf(dkey, sizeof(dkey), "T:%s", s);
+            pthread_mutex_lock(&gLock);
+            BOOL first = lp_add_once(gSeen, [NSString stringWithUTF8String:dkey]);
+            pthread_mutex_unlock(&gLock);
+            if (first) {
+                lp_write("T", "%s [%s]", s, class_getName(object_getClass(self)));
             }
         }
-
-        installUIHooks();
-        lp_log(@"INIT", @"UI hooks installed (present / didMoveToWindow / setTitle)");
-
-        // Baseline is captured in +load before other dylibs finish initializing.
-        scanAllClasses(NO);
-        gStarted = YES;
     }
+    if (orig_title) orig_title(self, _cmd, title, state);
 }
 
-__attribute__((constructor)) static void luna_probe_ctor(void) {
+static void lp_install_hooks(void) {
+    Method m = class_getInstanceMethod([UIViewController class],
+                                       @selector(presentViewController:animated:completion:));
+    if (m) {
+        orig_present = (void (*)(id, SEL, UIViewController *, BOOL, void (^)(void)))method_getImplementation(m);
+        method_setImplementation(m, (IMP)lp_present);
+    }
+    Method t = class_getInstanceMethod([UIButton class], @selector(setTitle:forState:));
+    if (t) {
+        orig_title = (void (*)(id, SEL, NSString *, UIControlState))method_getImplementation(t);
+        method_setImplementation(t, (IMP)lp_setTitle);
+    }
+    lp_write("INIT", "UI hooks installed (present + setTitle only)");
+}
+
+#pragma mark - Delayed start
+
+static void lp_start(void) {
     @autoreleasepool {
-        gBaseline = [NSMutableSet set];
-        gReported = [NSMutableSet set];
-        gLunaSeen = [NSMutableSet set];
-        gClipboard = [NSMutableString string];
-
         NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
-        gLogPath = [docs stringByAppendingPathComponent:@"LunaProbe.log"];
-        [[NSFileManager defaultManager] createDirectoryAtPath:docs
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:nil];
-        [@"" writeToFile:gLogPath atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        snprintf(gLogPath, sizeof(gLogPath), "%s/LunaProbe.log", [docs UTF8String]);
+        remove(gLogPath);
 
-        // Snapshot the pre-hook runtime state immediately.
-        scanAllClasses(YES);
+        gSeen = [NSMutableSet set];
+        gClip = [NSMutableString string];
+        gClipEnabled = YES;
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            probeStart();
-        });
+        lp_write("INIT", "LunaProbe v2 started (background, delayed)");
+        lp_write("INIT", "bundle=%s",
+                 [[[NSBundle mainBundle] bundleIdentifier] UTF8String] ?: "?");
 
-        // Periodic rescans catch lazy class registration and reward-video pages.
-        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                                  (uint64_t)(2.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
+        uint32_t ic = _dyld_image_count();
+        for (uint32_t i = 0; i < ic; i++) {
+            const char *nm = _dyld_get_image_name(i);
+            if (!nm) continue;
+            if (strncmp(nm, "/System/", 8) == 0 ||
+                strncmp(nm, "/usr/lib/", 9) == 0 ||
+                strncmp(nm, "/Developer/", 11) == 0) continue;
+            lp_write("IMAGE", "%u %s", i, nm);
+        }
+
+        lp_install_hooks();
+        lp_scan();
+
+        dispatch_queue_t q = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
+        __block dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_set_timer(timer,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC)),
+                                  (uint64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC),
+                                  (uint64_t)(0.5 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(timer, ^{
-            if (!gStarted) return;
-            @autoreleasepool { scanAllClasses(NO); }
+            @autoreleasepool {
+                if (gScanCount >= LP_SCAN_MAX) {
+                    dispatch_source_cancel(timer);
+                    lp_write("INIT", "scan limit reached, stopped");
+                    return;
+                }
+                lp_scan();
+            }
         });
         dispatch_resume(timer);
 
@@ -368,9 +278,24 @@ __attribute__((constructor)) static void luna_probe_ctor(void) {
                                                             object:nil
                                                              queue:[NSOperationQueue mainQueue]
                                                         usingBlock:^(NSNotification *note) {
-            if (!gStarted) return;
-            lp_log(@"ACTIVE", @"app did become active");
-            scanAllClasses(NO);
+            dispatch_async(q, ^{
+                @autoreleasepool {
+                    lp_write("ACTIVE", "app did become active");
+                    lp_scan();
+                }
+            });
         }];
     }
+}
+
+__attribute__((constructor)) static void lp_ctor(void) {
+    // ZERO ObjC / Foundation work here. Only schedule a delayed background start.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_START_DELAY * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+        @autoreleasepool {
+            @try { lp_start(); } @catch (NSException *e) {
+                fprintf(stderr, "[LP] start exception: %s\n", [[e reason] UTF8String] ?: "?");
+            }
+        }
+    });
 }
