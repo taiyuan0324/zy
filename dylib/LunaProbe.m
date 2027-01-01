@@ -1,9 +1,9 @@
-// LunaProbe v2 — arm64/arm64e safe runtime probe for 汽水音乐 / libluna.dylib
+// LunaProbe v3 — runtime hook probe for 汽水音乐 CSJ reward / splash ads
 //
-// v1 froze the first screen because it scanned every class and installed a
-// UIView didMoveToWindow hook inside a dyld constructor (main-thread block).
-// v2 does ZERO work in constructor: it only schedules a 3-second background
-// dispatch, uses pure-C logging, and hooks only low-frequency methods.
+// v2 proved method_setImplementation works on this device ([P]/[T] fired).
+// v3 waits (on a background queue) for the late-loaded CSJ classes, installs
+// real ObjC runtime hooks, logs type encodings + raw argument values, and
+// attempts to compress the reward duration at the source.
 //
 // Logs to Documents/LunaProbe.log + rolling UIPasteboard summary.
 
@@ -23,6 +23,9 @@
 #define LP_START_DELAY   3.0
 #define LP_SCAN_INTERVAL 5.0
 #define LP_SCAN_MAX      12
+#define LP_MAX_HOOKS     40
+
+typedef void (*LPOrig4)(id, SEL, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static char gLogPath[1024] = {0};
@@ -32,6 +35,12 @@ static int gClipLines = 0;
 static int gScanCount = 0;
 static int gTotalHits = 0;
 static BOOL gClipEnabled = NO;
+static BOOL gRewardReady = NO;
+static BOOL gRewardFastFired = NO;
+
+typedef struct { Class cls; SEL sel; IMP orig; } LPEntry;
+static LPEntry gEntries[LP_MAX_HOOKS];
+static int gHookCount = 0;
 
 static const char *kKeywords[] = {
     "bda", "ad", "reward", "incentive", "inspire", "splash", "video",
@@ -39,9 +48,7 @@ static const char *kKeywords[] = {
     "权益", "广告", "跳过", "领取", "观看", "开通", "免广告", NULL
 };
 
-static int lp_lower(int c) {
-    return (c >= 'A' && c <= 'Z') ? (c + 32) : c;
-}
+static int lp_lower(int c) { return (c >= 'A' && c <= 'Z') ? (c + 32) : c; }
 
 static BOOL lp_contains_ci(const char *hay, const char *needle) {
     if (!hay || !needle || !*needle) return NO;
@@ -76,11 +83,10 @@ static const char *lp_image_of_imp(IMP imp) {
 static BOOL lp_is_plugin_imp(IMP imp) {
     if (!imp) return NO;
     const char *img = lp_image_of_imp(imp);
-    if (lp_contains_ci(img, "lunaprobe")) return NO;  // exclude our own hooks
+    if (lp_contains_ci(img, "lunaprobe")) return NO;
     return lp_contains_ci(img, "luna") || lp_contains_ci(img, "plugin");
 }
 
-// Caller holds gLock.
 static BOOL lp_add_once(NSMutableSet *set, NSString *key) {
     if (!set || !key) return NO;
     if ([set containsObject:key]) return NO;
@@ -104,17 +110,14 @@ static void lp_write(const char *tag, const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
 
-    BOOL toClip = strcmp(tag, "LUNA") == 0 || strcmp(tag, "NEW") == 0 ||
-                  strcmp(tag, "P") == 0 || strcmp(tag, "T") == 0 ||
+    BOOL toClip = strcmp(tag, "LUNA") == 0 || strcmp(tag, "REWARD") == 0 ||
+                  strcmp(tag, "SPLASH") == 0 || strcmp(tag, "T") == 0 ||
                   strcmp(tag, "DONE") == 0;
 
     pthread_mutex_lock(&gLock);
     if (gLogPath[0]) {
         FILE *f = fopen(gLogPath, "a");
-        if (f) {
-            fprintf(f, "[LP][%s] %s\n", tag, buf);
-            fclose(f);
-        }
+        if (f) { fprintf(f, "[LP][%s] %s\n", tag, buf); fclose(f); }
     }
     if (toClip && gClip) {
         [gClip appendFormat:@"[LP][%s] %s\n", tag, buf];
@@ -127,14 +130,162 @@ static void lp_write(const char *tag, const char *fmt, ...) {
     pthread_mutex_unlock(&gLock);
 }
 
+static double lp_as_double(uint64_t v) { double d = 0; memcpy(&d, &v, sizeof(d)); return d; }
+
+static BOOL lp_is_kind(Class c, Class target) {
+    for (Class x = c; x; x = class_getSuperclass(x)) if (x == target) return YES;
+    return NO;
+}
+
+static IMP lp_orig_for(id self, SEL sel) {
+    Class c = object_getClass(self);
+    IMP best = NULL;
+    Class bestCls = NULL;
+    for (int i = 0; i < gHookCount; i++) {
+        if (gEntries[i].sel != sel) continue;
+        if (!lp_is_kind(c, gEntries[i].cls)) continue;
+        if (!best || gEntries[i].cls == c ||
+            (bestCls && lp_is_kind(gEntries[i].cls, bestCls))) {
+            best = gEntries[i].orig;
+            bestCls = gEntries[i].cls;
+        }
+    }
+    return best;
+}
+
+static Method lp_find_own_method(Class c, SEL sel) {
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    Method found = NULL;
+    for (unsigned int i = 0; i < n; i++) {
+        if (method_getName(ms[i]) == sel) { found = ms[i]; break; }
+    }
+    free(ms);
+    return found;
+}
+
+#pragma mark - Generic reward hooks (transparent 4-slot argument forwarding)
+
+static void lp_hook_timerUpdate(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    double sec = lp_as_double(a);
+    if (sec > 100000.0 || sec < 0.0) sec = (double)(int64_t)a;
+    lp_write("REWARD", "FIRED onRewardTimerUpdate: raw=%lld dbl=%.3f", (long long)a, sec);
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+    // Fast-forward once: ask CSJ to end the reward countdown immediately.
+    if (!gRewardFastFired && sec > 2.0) {
+        gRewardFastFired = YES;
+        SEL outSel = sel_registerName("onRewardTimerOut");
+        IMP outImp = lp_orig_for(self, outSel);
+        lp_write("REWARD", "FASTFIRE onRewardTimerOut at %.3f", sec);
+        if (outImp) ((LPOrig4)outImp)(self, outSel, 0, 0, 0, 0);
+    }
+}
+
+static void lp_hook_timerOut(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("REWARD", "FIRED onRewardTimerOut");
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+static void lp_hook_playedRewardTime(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("REWARD", "FIRED playerDidPlayedRewardTime:duration: a=%lld(%.3f) b=%lld(%.3f)",
+             (long long)a, lp_as_double(a), (long long)b, lp_as_double(b));
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+static void lp_hook_rewardGeneric(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("REWARD", "FIRED %s a=%lld(%.3f) b=%lld(%.3f)",
+             sel_getName(_cmd), (long long)a, lp_as_double(a), (long long)b, lp_as_double(b));
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+static void lp_hook_setShowDuration(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("REWARD", "FIRED setShowDuration: a=%lld(%.3f)", (long long)a, lp_as_double(a));
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+static void lp_hook_rewardClose(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("REWARD", "FIRED rewardAdDidClose");
+    gRewardFastFired = NO;
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+static void lp_hook_splashGeneric(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+    lp_write("SPLASH", "FIRED %s on %s", sel_getName(_cmd), class_getName(object_getClass(self)));
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+}
+
+typedef struct {
+    const char *cls;
+    const char *sel;
+    IMP repl;
+    const char *tag;
+} LPHookSpec;
+
+static void lp_install_spec(const LPHookSpec *sp) {
+    if (gHookCount >= LP_MAX_HOOKS) return;
+    Class c = objc_getClass(sp->cls);
+    if (!c) {
+        lp_write("REWARD", "WAIT class missing: %s", sp->cls);
+        return;
+    }
+    SEL sel = sel_registerName(sp->sel);
+    Method m = lp_find_own_method(c, sel);
+    if (!m) {
+        lp_write("REWARD", "WAIT method missing: %s -> %s", sp->cls, sp->sel);
+        return;
+    }
+    IMP orig = method_getImplementation(m);
+    const char *enc = method_getTypeEncoding(m);
+    lp_write(sp->tag, "HOOK %s -> %s type=%s orig=%p", sp->cls, sp->sel, enc ? enc : "?", (void *)orig);
+    gEntries[gHookCount].cls = c;
+    gEntries[gHookCount].sel = sel;
+    gEntries[gHookCount].orig = orig;
+    gHookCount++;
+    method_setImplementation(m, sp->repl);
+}
+
+static void lp_install_reward_hooks(void) {
+    static const LPHookSpec specs[] = {
+        {"CSJWebViewControllerViewModel", "onRewardTimerUpdate:", (IMP)lp_hook_timerUpdate, "REWARD"},
+        {"CSJWebViewControllerViewModel", "onRewardTimerOut", (IMP)lp_hook_timerOut, "REWARD"},
+        {"CSJRewardFullScreenBaseVM", "playerDidPlayedRewardTime:duration:", (IMP)lp_hook_playedRewardTime, "REWARD"},
+        {"CSJRewardFullScreenBaseVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJExpressRewardFullScreenVM", "nativeExpressRewardedVideoDidPlayRewardTime:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJExpressRewardFullScreenVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJExpressRewardFullScreenVM", "verifyRewardWithDurationTime:type:success:fail:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJRewardedVideoWebViewControllerVM", "skipRewardDuration:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJNativeExpressRewardedVideoAd", "setShowDuration:", (IMP)lp_hook_setShowDuration, "REWARD"},
+        {"CSJUgenAggregationAdapter", "countDownTopBarDidReachRewardTime:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"STAd.RewardAdCsjBaseTask", "nativeExpressRewardedVideoAdServerRewardDidSucceed:verify:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"STAd.RewardAdCsjBaseTask", "nativeExpressRewardedVideoAdDidClickSkip:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"STAd.RewardAdCsjBaseTask", "nativeExpressRewardedVideoAdDidClose:", (IMP)lp_hook_rewardClose, "REWARD"},
+        {"STAd.SplashAdCsjTask", "splashAdDidShow:", (IMP)lp_hook_splashGeneric, "SPLASH"},
+        {"STAd.SplashAdCsjTask", "splashAdRenderSuccess:", (IMP)lp_hook_splashGeneric, "SPLASH"},
+        {NULL, NULL, NULL, NULL}
+    };
+    for (int i = 0; specs[i].cls != NULL; i++) lp_install_spec(&specs[i]);
+    gRewardReady = YES;
+    lp_write("REWARD", "INSTALL DONE hooks=%d", gHookCount);
+    pthread_mutex_lock(&gLock);
+    lp_flush_clip_locked();
+    pthread_mutex_unlock(&gLock);
+}
+
+#pragma mark - Passive scan + UI hooks (from v2)
+
 static void lp_inspect(Class cls, BOOL isMeta) {
     const char *cname = class_getName(cls);
     if (!cname) return;
-
     unsigned int count = 0;
     Method *methods = class_copyMethodList(cls, &count);
     if (!methods) return;
-
     for (unsigned int i = 0; i < count; i++) {
         SEL sel = method_getName(methods[i]);
         const char *sname = sel ? sel_getName(sel) : NULL;
@@ -143,18 +294,14 @@ static void lp_inspect(Class cls, BOOL isMeta) {
         BOOL plugin = lp_is_plugin_imp(imp);
         BOOL hit = lp_name_hit(cname) || lp_name_hit(sname);
         if (!plugin && !hit) continue;
-
         char dkey[768];
         snprintf(dkey, sizeof(dkey), "%s %s%s", cname, isMeta ? "+" : "-", sname);
-
         pthread_mutex_lock(&gLock);
         BOOL first = lp_add_once(gSeen, [NSString stringWithUTF8String:dkey]);
         pthread_mutex_unlock(&gLock);
         if (!first) continue;
-
         gTotalHits++;
-        lp_write(plugin ? "LUNA" : "HIT",
-                 "%s%c%s -> %s | %s %p",
+        lp_write(plugin ? "LUNA" : "HIT", "%s%c%s -> %s | %s %p",
                  isMeta ? "+" : "-", ' ', cname, sname, lp_image_of_imp(imp), (void *)imp);
     }
     free(methods);
@@ -166,15 +313,11 @@ static void lp_scan(void) {
     Class *buf = (Class *)malloc(sizeof(Class) * (size_t)n);
     if (!buf) return;
     n = objc_getClassList(buf, n);
-
     for (int i = 0; i < n; i++) {
-        Class cls = buf[i];
-        lp_inspect(cls, NO);
-        Class meta = object_getClass((id)cls);
-        lp_inspect(meta, YES);
+        lp_inspect(buf[i], NO);
+        lp_inspect(object_getClass((id)buf[i]), YES);
     }
     free(buf);
-
     gScanCount++;
     lp_write("DONE", "scan=%d totalHits=%d classes=%d", gScanCount, gTotalHits, n);
     pthread_mutex_lock(&gLock);
@@ -182,19 +325,15 @@ static void lp_scan(void) {
     pthread_mutex_unlock(&gLock);
 }
 
-#pragma mark - Low-frequency UI hooks
-
 static void (*orig_present)(id, SEL, UIViewController *, BOOL, void (^)(void));
-
 static void lp_present(id self, SEL _cmd, UIViewController *vc, BOOL animated, void (^completion)(void)) {
-    const char *from = class_getName(object_getClass(self));
-    const char *to = vc ? class_getName(object_getClass(vc)) : "(nil)";
-    lp_write("P", "%s -> %s", from ? from : "?", to ? to : "?");
+    lp_write("P", "%s -> %s",
+             class_getName(object_getClass(self)) ?: "?",
+             vc ? (class_getName(object_getClass(vc)) ?: "?") : "(nil)");
     if (orig_present) orig_present(self, _cmd, vc, animated, completion);
 }
 
 static void (*orig_title)(id, SEL, NSString *, UIControlState);
-
 static void lp_setTitle(id self, SEL _cmd, NSString *title, UIControlState state) {
     if (title) {
         const char *s = [title UTF8String];
@@ -204,15 +343,13 @@ static void lp_setTitle(id self, SEL _cmd, NSString *title, UIControlState state
             pthread_mutex_lock(&gLock);
             BOOL first = lp_add_once(gSeen, [NSString stringWithUTF8String:dkey]);
             pthread_mutex_unlock(&gLock);
-            if (first) {
-                lp_write("T", "%s [%s]", s, class_getName(object_getClass(self)));
-            }
+            if (first) lp_write("T", "%s [%s]", s, class_getName(object_getClass(self)) ?: "?");
         }
     }
     if (orig_title) orig_title(self, _cmd, title, state);
 }
 
-static void lp_install_hooks(void) {
+static void lp_install_ui_hooks(void) {
     Method m = class_getInstanceMethod([UIViewController class],
                                        @selector(presentViewController:animated:completion:));
     if (m) {
@@ -224,10 +361,9 @@ static void lp_install_hooks(void) {
         orig_title = (void (*)(id, SEL, NSString *, UIControlState))method_getImplementation(t);
         method_setImplementation(t, (IMP)lp_setTitle);
     }
-    lp_write("INIT", "UI hooks installed (present + setTitle only)");
 }
 
-#pragma mark - Delayed start
+#pragma mark - Entry
 
 static void lp_start(void) {
     @autoreleasepool {
@@ -239,57 +375,52 @@ static void lp_start(void) {
         gClip = [NSMutableString string];
         gClipEnabled = YES;
 
-        lp_write("INIT", "LunaProbe v2 started (background, delayed)");
-        lp_write("INIT", "bundle=%s",
-                 [[[NSBundle mainBundle] bundleIdentifier] UTF8String] ?: "?");
-
-        uint32_t ic = _dyld_image_count();
-        for (uint32_t i = 0; i < ic; i++) {
-            const char *nm = _dyld_get_image_name(i);
-            if (!nm) continue;
-            if (strncmp(nm, "/System/", 8) == 0 ||
-                strncmp(nm, "/usr/lib/", 9) == 0 ||
-                strncmp(nm, "/Developer/", 11) == 0) continue;
-            lp_write("IMAGE", "%u %s", i, nm);
-        }
-
-        lp_install_hooks();
+        lp_write("INIT", "LunaProbe v3 started (background, delayed)");
+        lp_install_ui_hooks();
         lp_scan();
 
         dispatch_queue_t q = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
-        __block dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-        dispatch_source_set_timer(timer,
-                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC)),
-                                  (uint64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC),
-                                  (uint64_t)(0.5 * NSEC_PER_SEC));
-        dispatch_source_set_event_handler(timer, ^{
+
+        // Wait for CSJ SDK classes to appear, then install precise runtime hooks.
+        dispatch_source_t wt = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        __block dispatch_source_t waitTimer = wt;
+        static int waitTicks = 0;
+        dispatch_source_set_timer(wt, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                                  (uint64_t)(1.0 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(wt, ^{
             @autoreleasepool {
-                if (gScanCount >= LP_SCAN_MAX) {
-                    dispatch_source_cancel(timer);
-                    lp_write("INIT", "scan limit reached, stopped");
+                waitTicks++;
+                if (gRewardReady || waitTicks > 60) {
+                    dispatch_source_cancel(waitTimer);
+                    if (!gRewardReady) lp_write("REWARD", "WAIT timeout: CSJ classes never appeared");
                     return;
                 }
+                if (objc_getClass("CSJWebViewControllerViewModel") &&
+                    objc_getClass("STAd.RewardAdCsjBaseTask")) {
+                    lp_install_reward_hooks();
+                } else if (waitTicks % 5 == 0) {
+                    lp_write("REWARD", "WAIT csj=%d stad=%d",
+                             objc_getClass("CSJWebViewControllerViewModel") ? 1 : 0,
+                             objc_getClass("STAd.RewardAdCsjBaseTask") ? 1 : 0);
+                }
+            }
+        });
+        dispatch_resume(wt);
+
+        dispatch_source_t st = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_set_timer(st, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC)),
+                                  (uint64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(st, ^{
+            @autoreleasepool {
+                if (gScanCount >= LP_SCAN_MAX) { dispatch_source_cancel(st); return; }
                 lp_scan();
             }
         });
-        dispatch_resume(timer);
-
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                            object:nil
-                                                             queue:[NSOperationQueue mainQueue]
-                                                        usingBlock:^(NSNotification *note) {
-            dispatch_async(q, ^{
-                @autoreleasepool {
-                    lp_write("ACTIVE", "app did become active");
-                    lp_scan();
-                }
-            });
-        }];
+        dispatch_resume(st);
     }
 }
 
 __attribute__((constructor)) static void lp_ctor(void) {
-    // ZERO ObjC / Foundation work here. Only schedule a delayed background start.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_START_DELAY * NSEC_PER_SEC)),
                    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
         @autoreleasepool {
