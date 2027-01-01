@@ -1,0 +1,65 @@
+name: build-lunaprobe
+
+on:
+  push:
+    paths:
+      - 'dylib/LunaProbe.m'
+      - '.github/workflows/build-lunaprobe.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile arm64
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 \
+                -dynamiclib \
+                -fobjc-arc \
+                -O2 \
+                -isysroot "$SDK" \
+                -miphoneos-version-min=15.0 \
+                -framework Foundation \
+                -framework UIKit \
+                -o LunaProbe-arm64.dylib \
+                dylib/LunaProbe.m
+          codesign -f -s - LunaProbe-arm64.dylib
+          file LunaProbe-arm64.dylib
+          otool -hv LunaProbe-arm64.dylib
+          shasum -a 256 LunaProbe-arm64.dylib
+
+      - name: Compile arm64e
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64e \
+                -dynamiclib \
+                -fobjc-arc \
+                -O2 \
+                -isysroot "$SDK" \
+                -miphoneos-version-min=15.0 \
+                -framework Foundation \
+                -framework UIKit \
+                -Wl,-segalign,4000 \
+                -o LunaProbe-arm64e.dylib \
+                dylib/LunaProbe.m
+          codesign -f -s - LunaProbe-arm64e.dylib
+          file LunaProbe-arm64e.dylib
+          otool -hv LunaProbe-arm64e.dylib
+          shasum -a 256 LunaProbe-arm64e.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LunaProbe-dylibs
+          path: |
+            LunaProbe-arm64.dylib
+            LunaProbe-arm64e.dylib
+          if-no-files-found: error
+          retention-days: 90
