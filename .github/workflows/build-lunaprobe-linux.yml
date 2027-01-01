@@ -1,0 +1,57 @@
+name: build-lunaprobe-linux
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'dylib/LunaProbe.m'
+      - 'dylib/ios_stubs.h'
+      - '.github/workflows/build-lunaprobe-linux.yml'
+
+jobs:
+  cross-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          clang --version
+          ld.lld --version
+
+      - name: Prepare stubbed source
+        run: |
+          python3 - <<'PY'
+          src = open('dylib/LunaProbe.m', encoding='utf-8').read()
+          lines = [l for l in src.splitlines() if not l.startswith('#import <')]
+          out = '#include "ios_stubs.h"\n' + '\n'.join(lines) + '\n'
+          open('LunaProbe_stub.m', 'w', encoding='utf-8').write(out)
+          print('stubbed lines:', len(lines))
+          PY
+
+      - name: Compile arm64e Mach-O dylib
+        run: |
+          clang -target arm64e-apple-ios15.0 \
+                -fobjc-arc \
+                -fobjc-runtime=ios-15.0 \
+                -O2 \
+                -fPIC \
+                -I. \
+                -dynamiclib \
+                -fuse-ld=lld \
+                -Wl,-flavor,darwin \
+                -Wl,-platform_version,ios,15.0,18.0 \
+                -Wl,-undefined,dynamic_lookup \
+                -Wl,-segalign,4000 \
+                -o LunaProbe-arm64e.dylib \
+                LunaProbe_stub.m
+          file LunaProbe-arm64e.dylib
+          shasum -a 256 LunaProbe-arm64e.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LunaProbe-arm64e-linux
+          path: LunaProbe-arm64e.dylib
+          if-no-files-found: error
+          retention-days: 90
