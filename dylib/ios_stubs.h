@@ -3,12 +3,43 @@
 #ifndef LP_IOS_STUBS_H
 #define LP_IOS_STUBS_H
 
-#include <stdint.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdarg.h>
+// Self-contained: no system headers (Apple target would pick up Linux glibc).
+#define NULL ((void *)0)
+typedef unsigned char uint8_t;
+typedef unsigned short uint16_t;
+typedef unsigned int uint32_t;
+typedef unsigned long long uint64_t;
+typedef signed char int8_t;
+typedef signed short int16_t;
+typedef signed int int32_t;
+typedef signed long long int64_t;
+typedef long long intptr_t;
+typedef unsigned long long uintptr_t;
+typedef unsigned long size_t;
+typedef __builtin_va_list va_list;
+#define va_start(ap, v) __builtin_va_start(ap, v)
+#define va_end(ap) __builtin_va_end(ap)
+typedef struct __sFILE FILE;
+extern FILE *stderr;
+FILE *fopen(const char *path, const char *mode);
+int fprintf(FILE *f, const char *fmt, ...);
+int fflush(FILE *f);
+int fclose(FILE *f);
+int remove(const char *path);
+int snprintf(char *buf, size_t n, const char *fmt, ...);
+int vsnprintf(char *buf, size_t n, const char *fmt, va_list ap);
+void *malloc(size_t n);
+void free(void *p);
+size_t strlen(const char *s);
+char *strrchr(const char *s, int c);
+int strncmp(const char *a, const char *b, size_t n);
+char *strstr(const char *h, const char *n);
+void *memset(void *p, int c, size_t n);
+void *memcpy(void *dst, const void *src, size_t n);
+
+typedef signed char BOOL;
+#define YES 1
+#define NO 0
 
 typedef unsigned long NSUInteger;
 typedef struct { NSUInteger location; NSUInteger length; } NSRange;
