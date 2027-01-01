@@ -25,12 +25,12 @@
   {
    "id": "com.custom.sodaad",
    "name": "汽水音乐 · 去广告（开屏/激励视频）",
-   "version": "0.4.0",
+   "version": "0.5.0",
    "author": "Custom",
-   "description": "汽水音乐去广告：BDASplashControllerView 跳开屏、自动点「跳过」、隐藏广告视图；载入期批量探测 BDARewardService 等类的方法名，剪贴板探针定位激励视频。",
+   "description": "汽水音乐去广告：BDASplashControllerView 跳开屏（方法已实测存在）、自动点「跳过」、隐藏广告视图；新增类方法+生成式 selector 探测，剪贴板摘要含 [splash] 命中计数。",
    "section": "应用增强",
-   "file": "packages/com.custom.sodaad-0.4.0.json",
-   "sha256": "c1c5e3e7c9b13bfa9fc64cb9154d699be5e4c412f57844844244e58c212338f0"
+   "file": "packages/com.custom.sodaad-0.5.0.json",
+   "sha256": "3241c85f7f4561f9a00a470976d03afa0c97030255d44636d8e8158b7b25f0c8"
   }
  ]
 }
