@@ -165,46 +165,78 @@ static Method lp_find_own_method(Class c, SEL sel) {
     return found;
 }
 
-#pragma mark - Generic reward hooks (transparent 4-slot argument forwarding)
+#pragma mark - Exact-signature reward hooks (verified via v4 type encodings)
 
-static void lp_hook_timerUpdate(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    double sec = lp_as_double(a);
-    if (sec > 100000.0 || sec < 0.0) sec = (double)(int64_t)a;
-    lp_write("REWARD", "FIRED onRewardTimerUpdate: raw=%lld dbl=%.3f", (long long)a, sec);
+typedef void (*LPOrigV)(id, SEL);
+typedef void (*LPOrigD)(id, SEL, double);
+typedef void (*LPOrigQ)(id, SEL, long long);
+typedef void (*LPOrigID)(id, SEL, id, double);
+typedef void (*LPOrigDQ)(id, SEL, double, long long);
+typedef void (*LPOrigDBB)(id, SEL, double, long long, id, id);
+
+#define LP_TARGET_SEC 1.0
+#define LP_TARGET_INT 1
+
+// v24@0:8q16 -> void, long long seconds
+static void lp_hook_timerUpdate(id self, SEL _cmd, long long sec) {
+    lp_write("REWARD", "FIRED onRewardTimerUpdate: sec=%lld -> 1", sec);
     IMP orig = lp_orig_for(self, _cmd);
-    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
-    // Fast-forward once: ask CSJ to end the reward countdown immediately.
-    if (!gRewardFastFired && sec > 2.0) {
+    if (orig) ((LPOrigQ)orig)(self, _cmd, LP_TARGET_INT);
+    if (!gRewardFastFired && sec > 2) {
         gRewardFastFired = YES;
         SEL outSel = sel_registerName("onRewardTimerOut");
         IMP outImp = lp_orig_for(self, outSel);
-        lp_write("REWARD", "FASTFIRE onRewardTimerOut at %.3f", sec);
-        if (outImp) ((LPOrig4)outImp)(self, outSel, 0, 0, 0, 0);
+        lp_write("REWARD", "FASTFIRE onRewardTimerOut at %lld", sec);
+        if (outImp) ((LPOrigV)outImp)(self, outSel);
     }
 }
 
-static void lp_hook_timerOut(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+// v16@0:8
+static void lp_hook_timerOut(id self, SEL _cmd) {
     lp_write("REWARD", "FIRED onRewardTimerOut");
     IMP orig = lp_orig_for(self, _cmd);
-    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+    if (orig) ((LPOrigV)orig)(self, _cmd);
 }
 
-static void lp_hook_playedRewardTime(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    lp_write("REWARD", "FIRED playerDidPlayedRewardTime:duration: a=%lld(%.3f) b=%lld(%.3f)",
-             (long long)a, lp_as_double(a), (long long)b, lp_as_double(b));
+// v32@0:8@16d24 -> void, id, double duration
+static void lp_hook_playedRewardTime(id self, SEL _cmd, id rewardObj, double duration) {
+    const char *objStr = rewardObj ? ([[rewardObj description] UTF8String] ?: "?") : "nil";
+    lp_write("REWARD", "FIRED playerDidPlayedRewardTime:duration: obj=%s dur=%.3f -> 1.0", objStr, duration);
     IMP orig = lp_orig_for(self, _cmd);
-    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
+    if (orig) ((LPOrigID)orig)(self, _cmd, rewardObj, LP_TARGET_SEC);
 }
 
+// v32@0:8d16q24 -> void, double duration, long long type
+static void lp_hook_sendVerified(id self, SEL _cmd, double duration, long long type) {
+    lp_write("REWARD", "FIRED %s dur=%.3f type=%lld -> 1.0", sel_getName(_cmd), duration, type);
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrigDQ)orig)(self, _cmd, LP_TARGET_SEC, type);
+}
+
+// v48@0:8d16q24@?32@?40 -> void, double duration, long long type, block, block
+static void lp_hook_verifyReward(id self, SEL _cmd, double duration, long long type, id succ, id fail) {
+    lp_write("REWARD", "FIRED verifyRewardWithDurationTime: dur=%.3f type=%lld -> 1.0", duration, type);
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrigDBB)orig)(self, _cmd, LP_TARGET_SEC, type, succ, fail);
+}
+
+// v24@0:8q16 -> void, long long
+static void lp_hook_skipRewardDuration(id self, SEL _cmd, long long dur) {
+    lp_write("REWARD", "FIRED skipRewardDuration: %lld -> 1", dur);
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrigQ)orig)(self, _cmd, LP_TARGET_INT);
+}
+
+// v24@0:8d16 -> void, double
+static void lp_hook_setShowDuration(id self, SEL _cmd, double dur) {
+    lp_write("REWARD", "FIRED setShowDuration: %.3f -> 1.0", dur);
+    IMP orig = lp_orig_for(self, _cmd);
+    if (orig) ((LPOrigD)orig)(self, _cmd, LP_TARGET_SEC);
+}
+
+// Transparent 4-slot forwarding for id / id+BOOL methods
 static void lp_hook_rewardGeneric(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    lp_write("REWARD", "FIRED %s a=%lld(%.3f) b=%lld(%.3f)",
-             sel_getName(_cmd), (long long)a, lp_as_double(a), (long long)b, lp_as_double(b));
-    IMP orig = lp_orig_for(self, _cmd);
-    if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
-}
-
-static void lp_hook_setShowDuration(id self, SEL _cmd, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
-    lp_write("REWARD", "FIRED setShowDuration: a=%lld(%.3f)", (long long)a, lp_as_double(a));
+    lp_write("REWARD", "FIRED %s a=%lld b=%lld", sel_getName(_cmd), (long long)a, (long long)b);
     IMP orig = lp_orig_for(self, _cmd);
     if (orig) ((LPOrig4)orig)(self, _cmd, a, b, c, d);
 }
@@ -257,11 +289,11 @@ static void lp_install_reward_hooks(void) {
         {"CSJWebViewControllerViewModel", "onRewardTimerUpdate:", (IMP)lp_hook_timerUpdate, "REWARD"},
         {"CSJWebViewControllerViewModel", "onRewardTimerOut", (IMP)lp_hook_timerOut, "REWARD"},
         {"CSJRewardFullScreenBaseVM", "playerDidPlayedRewardTime:duration:", (IMP)lp_hook_playedRewardTime, "REWARD"},
-        {"CSJRewardFullScreenBaseVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJRewardFullScreenBaseVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_sendVerified, "REWARD"},
         {"CSJExpressRewardFullScreenVM", "nativeExpressRewardedVideoDidPlayRewardTime:", (IMP)lp_hook_rewardGeneric, "REWARD"},
-        {"CSJExpressRewardFullScreenVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_rewardGeneric, "REWARD"},
-        {"CSJExpressRewardFullScreenVM", "verifyRewardWithDurationTime:type:success:fail:", (IMP)lp_hook_rewardGeneric, "REWARD"},
-        {"CSJRewardedVideoWebViewControllerVM", "skipRewardDuration:", (IMP)lp_hook_rewardGeneric, "REWARD"},
+        {"CSJExpressRewardFullScreenVM", "sendVerifiedRewardWithDuration:type:", (IMP)lp_hook_sendVerified, "REWARD"},
+        {"CSJExpressRewardFullScreenVM", "verifyRewardWithDurationTime:type:success:fail:", (IMP)lp_hook_verifyReward, "REWARD"},
+        {"CSJRewardedVideoWebViewControllerVM", "skipRewardDuration:", (IMP)lp_hook_skipRewardDuration, "REWARD"},
         {"CSJNativeExpressRewardedVideoAd", "setShowDuration:", (IMP)lp_hook_setShowDuration, "REWARD"},
         {"CSJUgenAggregationAdapter", "countDownTopBarDidReachRewardTime:", (IMP)lp_hook_rewardGeneric, "REWARD"},
         {"STAd.RewardAdCsjBaseTask", "nativeExpressRewardedVideoAdServerRewardDidSucceed:verify:", (IMP)lp_hook_rewardGeneric, "REWARD"},
@@ -343,7 +375,14 @@ static void lp_setTitle(id self, SEL _cmd, NSString *title, UIControlState state
             pthread_mutex_lock(&gLock);
             BOOL first = lp_add_once(gSeen, [NSString stringWithUTF8String:dkey]);
             pthread_mutex_unlock(&gLock);
-            if (first) lp_write("T", "%s [%s]", s, class_getName(object_getClass(self)) ?: "?");
+            const char *cn = class_getName(object_getClass(self)) ?: "?";
+            if (first) lp_write("T", "%s [%s]", s, cn);
+            if (lp_contains_ci(cn, "SkipButton") && lp_contains_ci(s, "跳过")) {
+                @try {
+                    [(UIControl *)self sendActionsForControlEvents:UIControlEventTouchUpInside];
+                    lp_write("SPLASH", "AUTOCLICK %s [%s]", s, cn);
+                } @catch (NSException *e) {}
+            }
         }
     }
     if (orig_title) orig_title(self, _cmd, title, state);
@@ -376,7 +415,7 @@ static void lp_start(void) {
         gClip = [NSMutableString string];
         gClipEnabled = YES;
 
-        lp_write("INIT", "LunaProbe v4 started (background, low-noise, dedicated reward queue)");
+        lp_write("INIT", "LunaProbe v5 started (exact-signature duration compression -> 1.0s)");
         lp_install_ui_hooks();
 
         // Dedicated serial queue: never blocked by class scanning.
