@@ -40,7 +40,7 @@ jobs:
                 -fobjc-runtime=ios-15.0 \
                 -O2 \
                 -fPIC \
-                -I. \
+                -Idylib \
                 -dynamiclib \
                 -fuse-ld=lld \
                 -Wl,-flavor,darwin \
