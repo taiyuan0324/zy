@@ -87,6 +87,13 @@ static void flushClipboardLocked(void) {
     });
 }
 
+// Caller holds gLock. Returns YES only on the first insertion.
+static BOOL lp_add_once(NSMutableSet *set, NSString *key) {
+    if ([set containsObject:key]) return NO;
+    [set addObject:key];
+    return YES;
+}
+
 static void lp_log(NSString *tag, NSString *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -162,7 +169,7 @@ static void inspectClass(Class cls, BOOL isMeta, BOOL baselineMode) {
         if (hitIMP) {
             NSString *lkey = [NSString stringWithFormat:@"%@|%p", key, (void *)imp];
             pthread_mutex_lock(&gLock);
-            BOOL first = [gLunaSeen addObject:lkey];
+            BOOL first = lp_add_once(gLunaSeen, lkey);
             pthread_mutex_unlock(&gLock);
             if (first) {
                 gNewCount++;
@@ -182,7 +189,7 @@ static void inspectClass(Class cls, BOOL isMeta, BOOL baselineMode) {
         } else if (hitName) {
             NSString *onceKey = [@"HIT:" stringByAppendingString:key];
             pthread_mutex_lock(&gLock);
-            BOOL first = [gReported addObject:onceKey];
+            BOOL first = lp_add_once(gReported, onceKey);
             pthread_mutex_unlock(&gLock);
             if (first) {
                 lp_log(@"HIT", @"%@%s -> %s | %@ %p",
@@ -237,7 +244,7 @@ static void hook_didMoveToWindow(id self, SEL _cmd) {
     NSString *cname = NSStringFromClass([self class]);
     NSString *key = [@"V:" stringByAppendingString:cname];
     pthread_mutex_lock(&gLock);
-    BOOL first = [gReported addObject:key];
+    BOOL first = lp_add_once(gReported, key);
     NSUInteger seen = gLogLines;
     pthread_mutex_unlock(&gLock);
     if (first && (isInterestingName([cname UTF8String]) || seen < 120)) {
@@ -252,7 +259,7 @@ static void hook_setTitle(id self, SEL _cmd, NSString *title, UIControlState sta
     if (title.length > 0 && isInterestingName([title UTF8String])) {
         NSString *key = [@"T:" stringByAppendingString:title];
         pthread_mutex_lock(&gLock);
-        BOOL first = [gReported addObject:key];
+        BOOL first = lp_add_once(gReported, key);
         pthread_mutex_unlock(&gLock);
         if (first) {
             lp_log(@"T", @"%@ [%@]", title, NSStringFromClass([self class]));
@@ -303,9 +310,9 @@ static void probeStart(void) {
                [[NSBundle mainBundle] bundleIdentifier],
                [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?");
 
-        int images = (int)dyld_image_count();
-        for (int i = 0; i < images; i++) {
-            const char *nm = dyld_get_image_name(i);
+        uint32_t images = _dyld_image_count();
+        for (uint32_t i = 0; i < images; i++) {
+            const char *nm = _dyld_get_image_name(i);
             if (!nm) continue;
             BOOL isSystem = strncmp(nm, "/System/", 8) == 0 ||
                             strncmp(nm, "/usr/lib/", 9) == 0 ||
