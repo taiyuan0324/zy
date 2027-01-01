@@ -5,12 +5,12 @@
   {
    "id": "com.custom.islandlyrics",
    "name": "Island Lyrics 灵动岛歌词",
-   "version": "1.4.0",
+   "version": "1.5.0",
    "author": "Custom",
-   "description": "苹果原生超椭圆紧致贴合灵动岛，彻底修复无歌词还原错位，纯黑材质无缝融合原生灵动岛与锁屏实时歌词。",
+   "description": "新增七彩流光与彩虹呼吸歌词特效，苹果原生超椭圆紧致贴合灵动岛，精准接管与无损还原 iOS 27 原生黑底及 KeyLine。",
    "section": "Dynamic Island",
-   "file": "packages/com.custom.islandlyrics-1.4.0.json",
-   "sha256": "08db694b58e4e2b86f37a64c05332ce818f6b1eba844ca716ddf9f9dfdb92cac"
+   "file": "packages/com.custom.islandlyrics-1.5.0.json",
+   "sha256": "6ea1c9c296e097d9539d66ffa253091f11c1db5af14f9af477c2ff6bee95e4c8"
   }
  ]
 }
