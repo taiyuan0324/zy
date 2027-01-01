@@ -25,12 +25,12 @@
   {
    "id": "com.custom.sodaad",
    "name": "汽水音乐 · 去广告（开屏/激励视频）",
-   "version": "0.2.0",
+   "version": "0.3.0",
    "author": "Custom",
-   "description": "汽水音乐去广告：事件驱动自动点击「跳过」、隐藏广告视图、可选自动关闭广告弹窗；探针日志 + 剪贴板摘要双通道，用于补齐精确 hook。",
+   "description": "汽水音乐去广告：hook BDASplashControllerView 跳过开屏广告，自动点击「跳过」按钮，隐藏广告视图；探针走剪贴板通道（STAY 后日志不回传）。",
    "section": "应用增强",
-   "file": "packages/com.custom.sodaad-0.2.0.json",
-   "sha256": "13d7721776e8e2bf6ee4421bcd9a0ac28de642aa986a83cbd021c463f6f9a312"
+   "file": "packages/com.custom.sodaad-0.3.0.json",
+   "sha256": "f973103a77ac12cc5d168d7dd10402dfcd7a3ff0b4f55b527907a02499e0fc8b"
   }
  ]
 }
