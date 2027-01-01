@@ -21,6 +21,16 @@
    "section": "Gestures",
    "file": "packages/com.custom.gesturelock-1.0.2.json",
    "sha256": "a6cf10090cf8ad3019f1e0b2bc8e1a56f28affff14e27a5def0b8e8ff9a82c78"
+  },
+  {
+   "id": "com.custom.sodaluna",
+   "name": "汽水音乐 · 悬浮定时息屏（Luna 移植）",
+   "version": "1.0.0",
+   "author": "Custom",
+   "description": "把 libluna.dylib 的悬浮计时窗 + Toast 框架移植为 jinsb JS：汽水音乐内悬浮计时球（可拖动、点按启停），到点自动锁屏。",
+   "section": "应用增强",
+   "file": "packages/com.custom.sodaluna-1.0.0.json",
+   "sha256": "662bd55a31715331ec113dd4e469c9ad9082595780a393b6d253d077fe3c7c8e"
   }
  ]
 }
