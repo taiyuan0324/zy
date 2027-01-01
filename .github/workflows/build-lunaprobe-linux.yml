@@ -36,7 +36,7 @@ jobs:
       - name: Compile arm64e Mach-O dylib
         run: |
           export PATH="/usr/lib/llvm-21/bin:$PATH"
-          clang -target arm64e-apple-ios15.0 \
+          clang -target arm64-apple-ios15.0 \
                 -fobjc-arc \
                 -fobjc-runtime=ios-15.0 \
                 -O2 \
@@ -47,15 +47,15 @@ jobs:
                 -Wl,-platform_version,ios,15.0,18.0 \
                 -Wl,-undefined,dynamic_lookup \
                 -Wl,-segalign,4000 \
-                -o LunaProbe-arm64e.dylib \
+                -o LunaProbe-arm64.dylib \
                 LunaProbe_stub.m
-          file LunaProbe-arm64e.dylib
-          shasum -a 256 LunaProbe-arm64e.dylib
+          file LunaProbe-arm64.dylib
+          shasum -a 256 LunaProbe-arm64.dylib
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LunaProbe-arm64e-linux
-          path: LunaProbe-arm64e.dylib
+          name: LunaProbe-arm64-linux
+          path: LunaProbe-arm64.dylib
           if-no-files-found: error
           retention-days: 90
