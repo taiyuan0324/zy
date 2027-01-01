@@ -1,0 +1,16 @@
+{
+ "name": "Island Lyrics Source",
+ "description": "锁屏播放器实时歌词投射到灵动岛 (jinsb iOS 27)",
+ "packages": [
+  {
+   "id": "com.custom.islandlyrics",
+   "name": "Island Lyrics 灵动岛歌词",
+   "version": "1.0.0",
+   "author": "Custom",
+   "description": "将锁屏播放器中的实时歌词投射到灵动岛（支持解锁后在任意应用内实时跳词、自适应胶囊与超长歌词滚动）。",
+   "section": "Dynamic Island",
+   "file": "packages/com.custom.islandlyrics-1.0.0.json",
+   "sha256": "90b810f7bce637bf5af589867bf8102c97a7f5d6d08b9ab130196dcff4437750"
+  }
+ ]
+}
