@@ -44,7 +44,6 @@ jobs:
                 -Idylib \
                 -dynamiclib \
                 -fuse-ld=lld \
-                -Wl,-flavor,darwin \
                 -Wl,-platform_version,ios,15.0,18.0 \
                 -Wl,-undefined,dynamic_lookup \
                 -Wl,-segalign,4000 \
