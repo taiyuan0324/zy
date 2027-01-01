@@ -23,14 +23,14 @@
    "sha256": "a6cf10090cf8ad3019f1e0b2bc8e1a56f28affff14e27a5def0b8e8ff9a82c78"
   },
   {
-   "id": "com.custom.sodaluna",
-   "name": "汽水音乐 · 悬浮定时息屏（Luna 移植）",
-   "version": "1.0.0",
+   "id": "com.custom.sodaad",
+   "name": "汽水音乐 · 去广告（开屏/激励视频）",
+   "version": "0.1.0",
    "author": "Custom",
-   "description": "把 libluna.dylib 的悬浮计时窗 + Toast 框架移植为 jinsb JS：汽水音乐内悬浮计时球（可拖动、点按启停），到点自动锁屏。",
+   "description": "汽水音乐去广告：自动点击「跳过」按钮、隐藏广告视图、可选自动关闭广告弹窗；内置探针日志用于后续精确 hook。",
    "section": "应用增强",
-   "file": "packages/com.custom.sodaluna-1.0.0.json",
-   "sha256": "662bd55a31715331ec113dd4e469c9ad9082595780a393b6d253d077fe3c7c8e"
+   "file": "packages/com.custom.sodaad-0.1.0.json",
+   "sha256": "d38d42fd3aaef3c03c79c073dd9f312047c6dc08c2a80c070d83d14f68485f78"
   }
  ]
 }
