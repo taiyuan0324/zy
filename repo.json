@@ -5,12 +5,12 @@
   {
    "id": "com.custom.islandlyrics",
    "name": "Island Lyrics 灵动岛歌词",
-   "version": "1.1.0",
+   "version": "1.2.0",
    "author": "Custom",
-   "description": "将锁屏播放器实时歌词无缝融合到原灵动岛下部（纯黑一体延伸，不遮挡封面与波形，支持任意应用内实时跳词与长歌词滚动）。",
+   "description": "通体同心圆角接管灵动岛，消除 iOS 27 原生分层色差与侧面折角，将锁屏实时歌词自然融入灵动岛下部。",
    "section": "Dynamic Island",
-   "file": "packages/com.custom.islandlyrics-1.1.0.json",
-   "sha256": "d69dc2b8402249bcc68f93118b4ed6ea126eb34d1a27d91dd01bc810b205ea59"
+   "file": "packages/com.custom.islandlyrics-1.2.0.json",
+   "sha256": "408946f9605e9703c3978dbf00bc0789b5fde90cb1041ecdc5c6ba72bbc5c8c2"
   }
  ]
 }
