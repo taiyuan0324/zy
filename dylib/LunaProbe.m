@@ -22,13 +22,14 @@
 
 #define LP_START_DELAY   3.0
 #define LP_SCAN_INTERVAL 5.0
-#define LP_SCAN_MAX      12
+#define LP_SCAN_MAX      3
 #define LP_MAX_HOOKS     40
 
 typedef void (*LPOrig4)(id, SEL, uint64_t, uint64_t, uint64_t, uint64_t);
 
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static char gLogPath[1024] = {0};
+static FILE *gLogFile = NULL;
 static NSMutableSet<NSString *> *gSeen = nil;
 static NSMutableString *gClip = nil;
 static int gClipLines = 0;
@@ -115,9 +116,9 @@ static void lp_write(const char *tag, const char *fmt, ...) {
                   strcmp(tag, "DONE") == 0;
 
     pthread_mutex_lock(&gLock);
-    if (gLogPath[0]) {
-        FILE *f = fopen(gLogPath, "a");
-        if (f) { fprintf(f, "[LP][%s] %s\n", tag, buf); fclose(f); }
+    if (gLogFile) {
+        fprintf(gLogFile, "[LP][%s] %s\n", tag, buf);
+        fflush(gLogFile);
     }
     if (toClip && gClip) {
         [gClip appendFormat:@"[LP][%s] %s\n", tag, buf];
@@ -292,8 +293,7 @@ static void lp_inspect(Class cls, BOOL isMeta) {
         if (!sname) continue;
         IMP imp = method_getImplementation(methods[i]);
         BOOL plugin = lp_is_plugin_imp(imp);
-        BOOL hit = lp_name_hit(cname) || lp_name_hit(sname);
-        if (!plugin && !hit) continue;
+        if (!plugin) continue;
         char dkey[768];
         snprintf(dkey, sizeof(dkey), "%s %s%s", cname, isMeta ? "+" : "-", sname);
         pthread_mutex_lock(&gLock);
@@ -301,7 +301,7 @@ static void lp_inspect(Class cls, BOOL isMeta) {
         pthread_mutex_unlock(&gLock);
         if (!first) continue;
         gTotalHits++;
-        lp_write(plugin ? "LUNA" : "HIT", "%s%c%s -> %s | %s %p",
+        lp_write("LUNA", "%s%c%s -> %s | %s %p",
                  isMeta ? "+" : "-", ' ', cname, sname, lp_image_of_imp(imp), (void *)imp);
     }
     free(methods);
@@ -370,42 +370,51 @@ static void lp_start(void) {
         NSString *docs = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
         snprintf(gLogPath, sizeof(gLogPath), "%s/LunaProbe.log", [docs UTF8String]);
         remove(gLogPath);
+        gLogFile = fopen(gLogPath, "w");
 
         gSeen = [NSMutableSet set];
         gClip = [NSMutableString string];
         gClipEnabled = YES;
 
-        lp_write("INIT", "LunaProbe v3 started (background, delayed)");
+        lp_write("INIT", "LunaProbe v4 started (background, low-noise, dedicated reward queue)");
         lp_install_ui_hooks();
-        lp_scan();
 
-        dispatch_queue_t q = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
+        // Dedicated serial queue: never blocked by class scanning.
+        dispatch_queue_t rq = dispatch_queue_create("lp.reward.queue", DISPATCH_QUEUE_SERIAL);
+        dispatch_async(rq, ^{
+            @autoreleasepool {
+                lp_write("REWARD", "WAIT started csj=%d stad=%d",
+                         objc_getClass("CSJWebViewControllerViewModel") ? 1 : 0,
+                         objc_getClass("STAd.RewardAdCsjBaseTask") ? 1 : 0);
+            }
+        });
 
-        // Wait for CSJ SDK classes to appear, then install precise runtime hooks.
-        dispatch_source_t wt = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        dispatch_source_t wt = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, rq);
         __block dispatch_source_t waitTimer = wt;
         static int waitTicks = 0;
-        dispatch_source_set_timer(wt, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                                  (uint64_t)(1.0 * NSEC_PER_SEC), (uint64_t)(0.2 * NSEC_PER_SEC));
+        dispatch_source_set_timer(wt, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                                  (uint64_t)(0.5 * NSEC_PER_SEC), (uint64_t)(0.1 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(wt, ^{
             @autoreleasepool {
                 waitTicks++;
-                if (gRewardReady || waitTicks > 60) {
+                if (gRewardReady || waitTicks > 120) {
                     dispatch_source_cancel(waitTimer);
                     if (!gRewardReady) lp_write("REWARD", "WAIT timeout: CSJ classes never appeared");
                     return;
                 }
-                if (objc_getClass("CSJWebViewControllerViewModel") &&
-                    objc_getClass("STAd.RewardAdCsjBaseTask")) {
+                if (objc_getClass("CSJWebViewControllerViewModel")) {
                     lp_install_reward_hooks();
-                } else if (waitTicks % 5 == 0) {
-                    lp_write("REWARD", "WAIT csj=%d stad=%d",
+                } else if (waitTicks % 10 == 0) {
+                    lp_write("REWARD", "WAIT csj=%d stad=%d ticks=%d",
                              objc_getClass("CSJWebViewControllerViewModel") ? 1 : 0,
-                             objc_getClass("STAd.RewardAdCsjBaseTask") ? 1 : 0);
+                             objc_getClass("STAd.RewardAdCsjBaseTask") ? 1 : 0, waitTicks);
                 }
             }
         });
         dispatch_resume(wt);
+
+        dispatch_queue_t q = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
+        dispatch_async(q, ^{ @autoreleasepool { lp_scan(); } });
 
         dispatch_source_t st = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
         dispatch_source_set_timer(st, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(LP_SCAN_INTERVAL * NSEC_PER_SEC)),
