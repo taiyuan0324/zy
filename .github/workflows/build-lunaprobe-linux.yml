@@ -27,7 +27,8 @@ jobs:
           python3 - <<'PY'
           src = open('dylib/LunaProbe.m', encoding='utf-8').read()
           lines = [l for l in src.splitlines() if not l.startswith('#import <')]
-          out = '#include "ios_stubs.h"\n' + '\n'.join(lines) + '\n'
+          body = '\n'.join(lines).replace('NSMutableSet<NSString *> *', 'NSMutableSet *')
+          out = '#include "ios_stubs.h"\n' + body + '\n'
           open('LunaProbe_stub.m', 'w', encoding='utf-8').write(out)
           print('stubbed lines:', len(lines))
           PY

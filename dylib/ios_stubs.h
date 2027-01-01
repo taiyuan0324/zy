@@ -33,6 +33,7 @@ void free(void *p);
 size_t strlen(const char *s);
 char *strrchr(const char *s, int c);
 int strncmp(const char *a, const char *b, size_t n);
+int strcmp(const char *a, const char *b);
 char *strstr(const char *h, const char *n);
 void *memset(void *p, int c, size_t n);
 void *memcpy(void *dst, const void *src, size_t n);
@@ -40,6 +41,8 @@ void *memcpy(void *dst, const void *src, size_t n);
 typedef signed char BOOL;
 #define YES 1
 #define NO 0
+#define nil ((id)0)
+typedef unsigned long UIControlState;
 
 typedef unsigned long NSUInteger;
 typedef struct { NSUInteger location; NSUInteger length; } NSRange;
@@ -52,6 +55,8 @@ typedef struct objc_method *Method;
 typedef void (*IMP)(void *, SEL, ...);
 
 Class objc_getClass(const char *name);
+int objc_getClassList(Class *buffer, int bufferCount);
+Method class_getInstanceMethod(Class cls, SEL name);
 SEL sel_registerName(const char *name);
 const char *sel_getName(SEL sel);
 const char *class_getName(Class cls);
@@ -84,16 +89,21 @@ typedef uint64_t dispatch_time_t;
 #define NSEC_PER_SEC 1000000000ULL
 #define DISPATCH_QUEUE_PRIORITY_BACKGROUND 0
 #define DISPATCH_SOURCE_TYPE_TIMER 0
+#define DISPATCH_QUEUE_SERIAL NULL
+#define DISPATCH_TIME_NOW 0ULL
 dispatch_queue_t dispatch_get_global_queue(long identifier, unsigned long flags);
 dispatch_queue_t dispatch_get_main_queue(void);
 dispatch_queue_t dispatch_queue_create(const char *label, void *attr);
 void dispatch_async(dispatch_queue_t queue, void (^block)(void));
+void dispatch_after(dispatch_time_t when, dispatch_queue_t queue, void (^block)(void));
 dispatch_time_t dispatch_time(dispatch_time_t when, int64_t delta);
 dispatch_source_t dispatch_source_create(long type, uintptr_t handle, uintptr_t mask, dispatch_queue_t queue);
 void dispatch_source_set_timer(dispatch_source_t source, dispatch_time_t start, uint64_t interval, uint64_t leeway);
 void dispatch_source_set_event_handler(dispatch_source_t source, void (^handler)(void));
 void dispatch_resume(dispatch_source_t source);
 void dispatch_source_cancel(dispatch_source_t source);
+
+@class NSString;
 
 @interface NSObject
 + (instancetype)alloc;
