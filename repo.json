@@ -15,12 +15,12 @@
   {
    "id": "com.custom.gesturelock",
    "name": "主屏手势锁屏 · 双击+下拉",
-   "version": "1.0.1",
+   "version": "1.0.2",
    "author": "Custom",
-   "description": "在主屏幕空白处双击锁屏，并支持主屏下拉手势锁屏（避开顶部通知/控制中心与底部 Dock，支持全屏/空白处/左半屏/右半屏触发与距离调节，可选锁屏双击息屏）。v1.0.1 修复主屏左右翻页与负一屏/资源库兼容。",
+   "description": "在主屏幕空白处双击锁屏，并支持主屏下拉手势锁屏（避开顶部通知/控制中心与底部 Dock，支持全屏/空白处/左半屏/右半屏触发与距离调节，可选锁屏双击息屏）。v1.0.2 修复主屏空白处双击与空白区下拉判定。",
    "section": "Gestures",
-   "file": "packages/com.custom.gesturelock-1.0.1.json",
-   "sha256": "7f2748cc3cc751eda7c9d3b6d8df510dfbfd42bc3fd5434e24a4a07f3b04da59"
+   "file": "packages/com.custom.gesturelock-1.0.2.json",
+   "sha256": "a6cf10090cf8ad3019f1e0b2bc8e1a56f28affff14e27a5def0b8e8ff9a82c78"
   }
  ]
 }
