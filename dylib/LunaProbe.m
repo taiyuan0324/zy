@@ -297,6 +297,8 @@ static void lp_install_spec(const LPHookSpec *sp) {
     method_setImplementation(m, sp->repl);
 }
 
+static void lp_scan(void);
+
 static void lp_install_reward_hooks(void) {
     static const LPHookSpec specs[] = {
         {"CSJWebViewControllerViewModel", "onRewardTimerUpdate:", (IMP)lp_hook_timerUpdate, "REWARD"},
