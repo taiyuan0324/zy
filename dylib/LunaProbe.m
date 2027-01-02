@@ -21,8 +21,8 @@
 #import <dispatch/dispatch.h>
 
 #define LP_START_DELAY   3.0
-#define LP_SCAN_INTERVAL 5.0
-#define LP_SCAN_MAX      3
+#define LP_SCAN_INTERVAL 2.0
+#define LP_SCAN_MAX      30
 #define LP_MAX_HOOKS     40
 
 typedef void (*LPOrig4)(id, SEL, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -81,11 +81,24 @@ static const char *lp_image_of_imp(IMP imp) {
     return "(unknown)";
 }
 
+static const char *lp_full_image_of_imp(IMP imp) {
+    if (!imp) return "";
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdr((const void *)imp, &info) && info.dli_fname) return info.dli_fname;
+    return "";
+}
+
+// Any injected dylib other than LunaProbe itself is the "original plugin".
 static BOOL lp_is_plugin_imp(IMP imp) {
     if (!imp) return NO;
-    const char *img = lp_image_of_imp(imp);
-    if (lp_contains_ci(img, "lunaprobe")) return NO;
-    return lp_contains_ci(img, "luna") || lp_contains_ci(img, "plugin");
+    const char *p = lp_full_image_of_imp(imp);
+    if (!p || !*p) return NO;
+    if (strstr(p, "LunaProbe")) return NO;
+    if (strstr(p, "/System/") || strstr(p, "/usr/lib/") ||
+        strstr(p, "/private/preboot/") || strstr(p, "/Library/Frameworks/")) return NO;
+    if (strstr(p, "SchubertAppStore.app/SchubertAppStore")) return NO;
+    return strstr(p, ".dylib") != NULL;
 }
 
 static BOOL lp_add_once(NSMutableSet *set, NSString *key) {
@@ -306,6 +319,7 @@ static void lp_install_reward_hooks(void) {
     for (int i = 0; specs[i].cls != NULL; i++) lp_install_spec(&specs[i]);
     gRewardReady = YES;
     lp_write("REWARD", "INSTALL DONE hooks=%d", gHookCount);
+    lp_scan();
     pthread_mutex_lock(&gLock);
     lp_flush_clip_locked();
     pthread_mutex_unlock(&gLock);
@@ -333,8 +347,8 @@ static void lp_inspect(Class cls, BOOL isMeta) {
         pthread_mutex_unlock(&gLock);
         if (!first) continue;
         gTotalHits++;
-        lp_write("LUNA", "%s%c%s -> %s | %s %p",
-                 isMeta ? "+" : "-", ' ', cname, sname, lp_image_of_imp(imp), (void *)imp);
+        lp_write("PLUGIN", "HOOKED %s%c%s -> %s | %s %p",
+                 isMeta ? "+" : "-", ' ', cname, sname, lp_full_image_of_imp(imp), (void *)imp);
     }
     free(methods);
 }
@@ -409,7 +423,15 @@ static void lp_start(void) {
         gClip = [NSMutableString string];
         gClipEnabled = YES;
 
-        lp_write("INIT", "LunaProbe v6 started (exact-signature duration compression, no autoclick)");
+        lp_write("INIT", "LunaProbe v7 started (harvest original plugin hooks)");
+        uint32_t ic2 = _dyld_image_count();
+        for (uint32_t i = 0; i < ic2; i++) {
+            const char *nm2 = _dyld_get_image_name(i);
+            if (!nm2) continue;
+            if (strstr(nm2, "/Frameworks/") && (strstr(nm2, ".dylib") || strstr(nm2, ".framework/"))) {
+                lp_write("IMAGE", "%u %s", i, nm2);
+            }
+        }
         lp_install_ui_hooks();
 
         // Dedicated serial queue: never blocked by class scanning.
