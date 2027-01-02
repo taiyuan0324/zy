@@ -377,12 +377,6 @@ static void lp_setTitle(id self, SEL _cmd, NSString *title, UIControlState state
             pthread_mutex_unlock(&gLock);
             const char *cn = class_getName(object_getClass(self)) ?: "?";
             if (first) lp_write("T", "%s [%s]", s, cn);
-            if (lp_contains_ci(cn, "SkipButton") && lp_contains_ci(s, "跳过")) {
-                @try {
-                    [(UIControl *)self sendActionsForControlEvents:UIControlEventTouchUpInside];
-                    lp_write("SPLASH", "AUTOCLICK %s [%s]", s, cn);
-                } @catch (NSException *e) {}
-            }
         }
     }
     if (orig_title) orig_title(self, _cmd, title, state);
@@ -415,7 +409,7 @@ static void lp_start(void) {
         gClip = [NSMutableString string];
         gClipEnabled = YES;
 
-        lp_write("INIT", "LunaProbe v5 started (exact-signature duration compression -> 1.0s)");
+        lp_write("INIT", "LunaProbe v6 started (exact-signature duration compression, no autoclick)");
         lp_install_ui_hooks();
 
         // Dedicated serial queue: never blocked by class scanning.
